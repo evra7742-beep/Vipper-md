@@ -263,8 +263,20 @@ async function startSession(id) {
       if (sess.freshLink) {
         sess.freshLink = false;
         patch.pendingActivation = true;
+        // A brand-new link always gets a new ID message, even if one was sent to this
+        // number before (the "already sent" flag used to stay on forever)
+        patch.idSent = false;
       }
-      if (Object.keys(patch).length) await updateSettings(patch, id);
+      if (Object.keys(patch).length) {
+        try {
+          await updateSettings(patch, id);
+        } catch (e) {
+          console.error(`[${id}] could not save the session settings:`, e.message);
+        }
+      }
+      console.log(
+        `[${id}] connection open. pendingActivation=${!!getSettings(id).pendingActivation} idSent=${!!getSettings(id).idSent} hasCode=${!!getSettings(id).sessionCode}`
+      );
 
       if (getSettings(id).pendingActivation) {
         let sent = !!getSettings(id).idSent;
@@ -351,7 +363,7 @@ async function startSession(id) {
       if (loggedOut) {
         await wipeAuth(sess);
         await Promise.resolve(resetWelcome(id)).catch(() => {});
-        await updateSettings({ sessionCode: null }, id); // the ID stops working
+        await updateSettings({ sessionCode: null, idSent: false, pendingActivation: false, restoreCodeSent: false }, id); // the ID stops working
         sessions.delete(id);
         console.log(`[${id}] session removed.`);
         return;
@@ -897,7 +909,7 @@ async function removeSession(sess) {
 
   await wipeAuth(sess);
   await Promise.resolve(resetWelcome(sess.id)).catch(() => {});
-  await updateSettings({ sessionCode: null }, sess.id); // the ID stops working
+  await updateSettings({ sessionCode: null, idSent: false, pendingActivation: false, restoreCodeSent: false }, sess.id); // the ID stops working
   sessions.delete(sess.id);
 }
 
@@ -937,7 +949,7 @@ async function releaseSession(sess) {
     sess.sock?.end(undefined);
   } catch {}
   await wipeAuth(sess); // removes the saved login from here, but does not log out
-  await updateSettings({ sessionCode: null }, sess.id);
+  await updateSettings({ sessionCode: null, idSent: false, pendingActivation: false, restoreCodeSent: false }, sess.id);
   sessions.delete(sess.id);
 }
 
