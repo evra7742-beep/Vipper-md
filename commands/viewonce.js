@@ -1,57 +1,56 @@
 import * as baileysNs from '@whiskeysockets/baileys';
+import { findViewOnce, download, getCached } from '../lib/viewonceCache.js';
 
-// Works with both Baileys 6.x (CommonJS) and 7.x (ESM)
 const baileys =
   baileysNs.default && typeof baileysNs.default === 'object' ? baileysNs.default : baileysNs;
-const { downloadContentFromMessage, jidNormalizedUser } = baileys;
-
-const WRAPPERS = ['viewOnceMessageV2', 'viewOnceMessageV2Extension', 'viewOnceMessage'];
-const MEDIA = { imageMessage: 'image', videoMessage: 'video', audioMessage: 'audio' };
-
-async function download(content, type) {
-  const stream = await downloadContentFromMessage(content, type);
-  const chunks = [];
-  for await (const chunk of stream) chunks.push(chunk);
-  return Buffer.concat(chunks);
-}
+const { jidNormalizedUser } = baileys;
 
 export default {
   name: 'viewonce',
   aliases: ['vv', 'unlock', 'reveal'],
   owner: true, // only the linked number's owner (the actual recipient) can use it
 
-  async run({ sock, msg, reply, config }) {
+  async run({ sock, sessionId, msg, reply, config }) {
     const p = [config.prefix].flat()[0] || '!';
 
     const m = msg.message?.ephemeralMessage?.message || msg.message;
-    const quoted = m?.extendedTextMessage?.contextInfo?.quotedMessage;
-    if (!quoted) return reply(`Reply to a view once photo, video or voice note with ${p}viewonce`);
+    const ctx = m?.extendedTextMessage?.contextInfo;
+    if (!ctx?.quotedMessage) {
+      return reply(`Reply to a view once photo, video or voice note with ${p}viewonce`);
+    }
 
-    // Is it view once? (wrapped, or flagged on the media itself)
-    const wrapper = WRAPPERS.find((w) => quoted[w]);
-    const inner = wrapper ? quoted[wrapper].message : quoted;
-    const key = Object.keys(MEDIA).find((k) => inner?.[k]);
-    if (!key) return reply('❌ That isn’t a photo, video or voice note.');
-    if (!wrapper && !inner[key].viewOnce) return reply('❌ That isn’t a view once message.');
+    // 1) Copy saved when the message arrived (most reliable)
+    let item = ctx.stanzaId ? getCached(sessionId, ctx.stanzaId) : null;
 
-    const content = inner[key];
-    const type = MEDIA[key];
-
-    let buffer;
-    try {
-      buffer = await download(content, type);
-      if (!buffer.length) throw new Error('empty');
-    } catch {
-      return reply('❌ Couldn’t unlock it. WhatsApp may have already removed the media, or it was opened and expired.');
+    // 2) Fallback: try the quoted message itself
+    if (!item) {
+      const hit = findViewOnce(ctx.quotedMessage);
+      if (!hit) {
+        console.log(`[${sessionId}] viewonce: quoted message was`, Object.keys(ctx.quotedMessage));
+        return reply(
+          '❌ I don’t have that message. I can only unlock view once messages that arrived while the bot was online, and WhatsApp removes the media from replies to ones you already opened.'
+        );
+      }
+      try {
+        const buffer = await download(hit.content, hit.type);
+        if (!buffer.length) throw new Error('empty');
+        item = {
+          buffer,
+          type: hit.type,
+          caption: hit.content.caption || '',
+          mimetype: hit.content.mimetype,
+          ptt: !!hit.content.ptt,
+        };
+      } catch {
+        return reply('❌ Couldn’t unlock it. The media has expired or was removed by WhatsApp.');
+      }
     }
 
     // Sent to the owner's own chat so it never lands in a group by accident
     const me = jidNormalizedUser(sock.user.id);
-    const caption = content.caption || '';
-
-    if (type === 'image') await sock.sendMessage(me, { image: buffer, caption });
-    else if (type === 'video') await sock.sendMessage(me, { video: buffer, caption });
-    else await sock.sendMessage(me, { audio: buffer, mimetype: content.mimetype || 'audio/ogg; codecs=opus', ptt: !!content.ptt });
+    if (item.type === 'image') await sock.sendMessage(me, { image: item.buffer, caption: item.caption });
+    else if (item.type === 'video') await sock.sendMessage(me, { video: item.buffer, caption: item.caption });
+    else await sock.sendMessage(me, { audio: item.buffer, mimetype: item.mimetype || 'audio/ogg; codecs=opus', ptt: item.ptt });
 
     await reply('✅ Unlocked. I sent it to your own chat.');
   },
