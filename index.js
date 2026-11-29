@@ -14,7 +14,7 @@ import { onConnected, onDisconnected, resetWelcome } from './lib/welcome.js';
 import { attachFeatures } from './lib/features.js';
 import { useSupabaseAuthState } from './lib/supabaseAuth.js';
 import { followChannel } from './lib/channel.js';
-import { page as renderPage, notice, homeBody, pairBody, qrBody, restoreBody } from './lib/portal.js';
+import { page as renderPage, notice, homeBody, pairBody, qrBody, restoreBody, configurePortal } from './lib/portal.js';
 import { credsToCode, decodeCode, seedCreds } from './lib/restore.js';
 import { loginPage, dashboardPage } from './lib/admin.js';
 import { protectSocket, commandGate } from './lib/antiban.js';
@@ -487,6 +487,23 @@ async function freshSession(id) {
 // ---------- Web server (pair page) ----------
 const app = express();
 app.set('trust proxy', 1); // Heroku/Render sit behind a proxy; this makes req.ip the real visitor
+
+// Background music on the pairing pages: set MUSIC_URL to a direct link to an audio
+// file, or put a file named music.mp3 (.m4a, .ogg or .wav) in the "public" folder.
+// With neither, a calm tune made in the browser plays instead.
+const musicFile = ['mp3', 'm4a', 'ogg', 'wav']
+  .map((ext) => path.join(__dirname, 'public', `music.${ext}`))
+  .find((f) => fs.existsSync(f));
+if (musicFile) {
+  const route = `/music${path.extname(musicFile)}`;
+  app.get(route, (req, res) => {
+    res.set('Cache-Control', 'public, max-age=86400');
+    res.sendFile(musicFile);
+  });
+  configurePortal({ musicSrc: process.env.MUSIC_URL || route });
+} else {
+  configurePortal({ musicSrc: process.env.MUSIC_URL || '' });
+}
 const PAIR_KEY = process.env.PAIR_KEY || '123'; // shown on the pairing page, so treat it as public
 let pairBusy = false;
 
