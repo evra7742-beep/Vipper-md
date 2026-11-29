@@ -525,6 +525,7 @@ const musicFile = ['mp3', 'm4a', 'ogg', 'wav']
   .map((ext) => path.join(__dirname, 'public', `music.${ext}`))
   .find((f) => fs.existsSync(f));
 if (musicFile) {
+  console.log(`Music: using ${path.relative(__dirname, musicFile)}${process.env.MUSIC_URL ? ` (but MUSIC_URL is set, so the pairing page uses that link instead: ${process.env.MUSIC_URL})` : ''}`);
   const route = `/music${path.extname(musicFile)}`;
   app.get(route, (req, res) => {
     res.set('Cache-Control', 'public, max-age=86400');
@@ -532,6 +533,15 @@ if (musicFile) {
   });
   configurePortal({ musicSrc: process.env.MUSIC_URL || route });
 } else {
+  const publicDir = path.join(__dirname, 'public');
+  const inside = fs.existsSync(publicDir) ? fs.readdirSync(publicDir) : null;
+  console.log(
+    process.env.MUSIC_URL
+      ? `Music: no file in public/, using MUSIC_URL: ${process.env.MUSIC_URL}`
+      : `Music: no file found. Expected public/music.mp3, .m4a, .ogg or .wav. ` +
+        (inside ? `The "public" folder contains: ${inside.join(', ') || '(empty)'}` : 'There is no "public" folder next to index.js.') +
+        ' Using the built-in tune.'
+  );
   configurePortal({ musicSrc: process.env.MUSIC_URL || '' });
 }
 const PAIR_KEY = process.env.PAIR_KEY || '123'; // shown on the pairing page, so treat it as public
