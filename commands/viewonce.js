@@ -1,5 +1,5 @@
 import * as baileysNs from '@whiskeysockets/baileys';
-import { findViewOnce, download, getCached } from '../lib/viewonceCache.js';
+import { findViewOnce, download, getCached, cachedIds } from '../lib/viewonceCache.js';
 
 const baileys =
   baileysNs.default && typeof baileysNs.default === 'object' ? baileysNs.default : baileysNs;
@@ -24,6 +24,7 @@ export default {
 
     // 2) Fallback: try the quoted message itself
     if (!item) {
+      console.log(`[${sessionId}] [viewonce] no saved copy for ${ctx.stanzaId}. Saved ids: [${cachedIds(sessionId).join(', ')}]`);
       const hit = findViewOnce(ctx.quotedMessage);
       if (!hit) {
         console.log(`[${sessionId}] viewonce: quoted message was`, Object.keys(ctx.quotedMessage));
