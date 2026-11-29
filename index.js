@@ -212,6 +212,9 @@ async function startSession(id) {
   });
 
   sess.sock = s;
+  // Direct send, kept BEFORE the throttle is attached. Only used for the session ID
+  // messages sent to the number's own chat, so they are not slowed down by the throttle.
+  const rawSend = s.sendMessage.bind(s);
   // Every message this number sends now goes through the throttle (delays, limits)
   protectSocket(s, id, { isGhost: () => !!getSettings(id).ghost });
   attachFeatures(s, id);
@@ -234,7 +237,9 @@ async function startSession(id) {
     }
 
     if (connection === 'open') {
+      const openedAt = Date.now();
       sess.qr = null;
+      sess.retries = 0; // it connected, so the next reconnect starts from the short delay again
 
       // Linked by QR, but scanned with a different number than the one typed:
       // undo it, so each number is stored under its own name.
@@ -246,26 +251,29 @@ async function startSession(id) {
         return;
       }
 
-      // Give this number a short session ID the first time it connects
+      // Save the new session ID and the "waiting for activation" flag in ONE write
+      // (two separate writes meant two waits on the database).
+      const patch = {};
       const haveCode = getSettings(id).sessionCode;
-      if (!haveCode || haveCode.length < 14) {
-        await updateSettings({ sessionCode: makeSessionCode() }, id);
-      }
+      if (!haveCode || haveCode.length < 14) patch.sessionCode = makeSessionCode();
 
       // A number that was just linked through the website must be activated first.
       // Its session ID is sent to its own WhatsApp chat, and the bot stays
       // disconnected until that ID is pasted on the website.
       if (sess.freshLink) {
         sess.freshLink = false;
-        await updateSettings({ pendingActivation: true }, id);
+        patch.pendingActivation = true;
       }
+      if (Object.keys(patch).length) await updateSettings(patch, id);
+
       if (getSettings(id).pendingActivation) {
         let sent = !!getSettings(id).idSent;
+        let flagsSaved = Promise.resolve();
         if (!sent) {
           try {
             const site = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '';
             const me = baileys.jidNormalizedUser(s.user.id);
-            await s.sendMessage(me, {
+            await rawSend(me, {
               text:
                 '🔑 *Your session ID is in the next message.*\n\n' +
                 'The bot is NOT running yet. Press and hold the next message, tap *Copy*, ' +
@@ -273,9 +281,11 @@ async function startSession(id) {
                 'Keep it private: anyone who has this ID can control this number through the bot.',
             });
             // On its own, so "Copy" gives just the ID and nothing else
-            await s.sendMessage(me, { text: getSettings(id).sessionCode });
-            await updateSettings({ idSent: true, restoreCodeSent: true }, id);
+            await rawSend(me, { text: getSettings(id).sessionCode });
+            // Saved while the messages finish going out, instead of making them wait for it
+            flagsSaved = Promise.resolve(updateSettings({ idSent: true, restoreCodeSent: true }, id)).catch(() => {});
             sent = true;
+            console.log(`[${id}] session ID sent ${Date.now() - openedAt} ms after the connection opened.`);
           } catch (e) {
             console.error(`[${id}] could not send the session ID:`, e.message);
           }
@@ -285,7 +295,7 @@ async function startSession(id) {
           sess.isOnline = false;
           console.log(`[${id}] linked. Waiting for its session ID to be pasted on the website.`);
           sess.gen++; // this socket's later events are ignored
-          await sleep(1500); // let the message finish sending
+          await Promise.all([flagsSaved, sleep(1500)]); // let the messages finish sending
           try {
             s.end(undefined);
           } catch {}
@@ -353,6 +363,14 @@ async function startSession(id) {
         await wipeAuth(sess);
         sessions.delete(id);
         console.log(`[${id}] pairing window ended, session dropped.`);
+        return;
+      }
+
+      // WhatsApp always restarts the connection once right after a new link (code 515).
+      // That is expected, so reconnect almost at once instead of waiting.
+      if (code === DisconnectReason.restartRequired) {
+        sess.retries = 0;
+        scheduleReconnect(sess, 300);
         return;
       }
 
@@ -579,6 +597,7 @@ async function beginLink(res, number, viaQr) {
   }
 
   const sess = await freshSession(number);
+  sess.retries = 0; // a new link attempt always starts with the short reconnect delay
   sess.viaQr = viaQr;
   sess.freshLink = true; // a brand-new link: it waits for its session ID before running
 
