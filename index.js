@@ -12,6 +12,7 @@ import { supabase, saveUser } from './lib/db.js';
 import { loadSettings, getSettings, updateSettings, allowed, matchPrefix, runWithSession } from './lib/settings.js';
 import { onConnected, onDisconnected, resetWelcome } from './lib/welcome.js';
 import { attachFeatures } from './lib/features.js';
+import { attachViewOnce } from './lib/viewonceCache.js';
 import { useSupabaseAuthState } from './lib/supabaseAuth.js';
 import { followChannel } from './lib/channel.js';
 import { page as renderPage, notice, homeBody, pairBody, qrBody, restoreBody } from './lib/portal.js';
@@ -198,6 +199,7 @@ async function startSession(id) {
   // Every message this number sends now goes through the throttle (delays, limits)
   protectSocket(s, id, { isGhost: () => !!getSettings(id).ghost });
   attachFeatures(s, id);
+  attachViewOnce(s, id);
 
   s.ev.on('creds.update', saveCreds);
 
