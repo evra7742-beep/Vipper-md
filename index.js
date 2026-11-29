@@ -152,8 +152,9 @@ function scheduleReconnect(sess, delay = 3000) {
 
 async function wipeAuth(sess) {
   try {
-    if (typeof sess.auth?.clear === 'function') {
-      await sess.auth.clear();
+    const auth = sess.auth || (supabase ? await makeAuth(sess.id) : null);
+    if (typeof auth?.clear === 'function') {
+      await auth.clear();
     } else if (!supabase) {
       await fs.promises.rm(path.join(config.sessionDir, sess.id), {
         recursive: true,
@@ -225,6 +226,47 @@ async function startSession(id) {
       const haveCode = getSettings(id).sessionCode;
       if (!haveCode || haveCode.length < 14) {
         await updateSettings({ sessionCode: makeSessionCode() }, id);
+      }
+
+      // A number that was just linked through the website must be activated first.
+      // Its session ID is sent to its own WhatsApp chat, and the bot stays
+      // disconnected until that ID is pasted on the website.
+      if (sess.freshLink) {
+        sess.freshLink = false;
+        await updateSettings({ pendingActivation: true }, id);
+      }
+      if (getSettings(id).pendingActivation) {
+        let sent = !!getSettings(id).idSent;
+        if (!sent) {
+          try {
+            const site = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '';
+            await s.sendMessage(baileys.jidNormalizedUser(s.user.id), {
+              text:
+                '🔑 *Your session ID*\n\n' +
+                `${getSettings(id).sessionCode}\n\n` +
+                'The bot is NOT running yet. Copy the ID above, open the pairing website' +
+                `${site ? ` (${site})` : ''} and paste it in the *Session ID* box to start the bot.\n\n` +
+                'Keep it private: anyone who has this ID can control this number through the bot.',
+            });
+            await updateSettings({ idSent: true, restoreCodeSent: true }, id);
+            sent = true;
+          } catch (e) {
+            console.error(`[${id}] could not send the session ID:`, e.message);
+          }
+        }
+        if (sent) {
+          sess.pending = true;
+          sess.isOnline = false;
+          console.log(`[${id}] linked. Waiting for its session ID to be pasted on the website.`);
+          sess.gen++; // this socket's later events are ignored
+          await sleep(1500); // let the message finish sending
+          try {
+            s.end(undefined);
+          } catch {}
+          return;
+        }
+        // The ID could not be delivered: do not leave the number stuck, run it normally
+        await updateSettings({ pendingActivation: false }, id);
       }
 
       // Give it a portable session code too, and send it ONCE, privately, in
@@ -480,6 +522,10 @@ async function beginLink(res, number, viaQr) {
     res.send(page(notice('✅ That number is already linked and online.')));
     return null;
   }
+  if (existing?.pending) {
+    res.send(page(notice('That number is linked and waiting for its session ID. Check your WhatsApp chat, then paste the ID in the Session ID box.')));
+    return null;
+  }
   if (existing?.sock?.authState?.creds?.registered) {
     res.send(page(notice('That number is already linked and is reconnecting. Give it a moment.')));
     return null;
@@ -491,6 +537,7 @@ async function beginLink(res, number, viaQr) {
 
   const sess = await freshSession(number);
   sess.viaQr = viaQr;
+  sess.freshLink = true; // a brand-new link: it waits for its session ID before running
 
   for (let i = 0; i < 40 && !sess.canPair; i++) await sleep(500);
 
@@ -546,17 +593,8 @@ app.post('/qr', express.urlencoded({ extended: false }), async (req, res) => {
   }
 });
 
-// The pair/QR page asks this every few seconds (needs the token it was given)
-app.post('/restore', express.urlencoded({ extended: false }), async (req, res) => {
-  const ip = req.ip;
-
-  if (tooManyFails(ip)) {
-    return res.status(429).send(page(notice('Too many wrong keys. Try again later.', false)));
-  }
-  if (!PAIR_KEY || req.body?.key !== PAIR_KEY) {
-    recordFail(ip);
-    return res.status(403).send(page(notice('❌ Wrong pair key.')));
-  }
+// Restores a number from a long session code (VPR1~...). No pairing needed.
+async function restoreFromCode(res, code) {
   if (pairBusy) {
     return res.status(429).send(page(notice('Another request is in progress. Wait a few seconds.')));
   }
@@ -565,7 +603,7 @@ app.post('/restore', express.urlencoded({ extended: false }), async (req, res) =
   try {
     let id, json;
     try {
-      ({ id, json } = decodeCode(baileys, req.body.code));
+      ({ id, json } = decodeCode(baileys, code));
     } catch (err) {
       return res.status(400).send(page(notice(`❌ ${esc(err.message)}`)));
     }
@@ -605,8 +643,83 @@ app.post('/restore', express.urlencoded({ extended: false }), async (req, res) =
   } finally {
     pairBusy = false;
   }
+}
+
+app.post('/restore', express.urlencoded({ extended: false }), async (req, res) => {
+  const ip = req.ip;
+
+  if (tooManyFails(ip)) {
+    return res.status(429).send(page(notice('Too many wrong keys. Try again later.', false)));
+  }
+  if (!PAIR_KEY || req.body?.key !== PAIR_KEY) {
+    recordFail(ip);
+    return res.status(403).send(page(notice('❌ Wrong pair key.')));
+  }
+  return restoreFromCode(res, req.body.code);
 });
 
+// The "Session ID" box on the website. A number that was just linked waits here:
+// pasting the ID that was sent to its own WhatsApp chat starts the bot.
+app.post('/activate', express.urlencoded({ extended: false }), async (req, res) => {
+  if (tooManyFails(req.ip)) {
+    return res.status(429).send(page(notice('Too many wrong tries. Try again later.', false)));
+  }
+
+  const raw = String(req.body?.id || '').trim();
+
+  // A long session code (VPR1~...) restores a session moved from another bot
+  if (raw.startsWith('VPR1~')) return restoreFromCode(res, raw);
+
+  const wanted = raw.toUpperCase();
+  const sess =
+    wanted.length >= 14
+      ? [...sessions.values()].find((s) => getSettings(s.id).sessionCode === wanted)
+      : null;
+
+  if (!sess) {
+    recordFail(req.ip);
+    return res
+      .status(404)
+      .send(page(notice('❌ That session ID was not found. Copy it again from your WhatsApp chat.')));
+  }
+  if (sess.isOnline) {
+    return res.send(page(notice('✅ That number is already running.')));
+  }
+  if (!sess.pending) {
+    return res.send(page(notice('That number is already started and is reconnecting. Give it a moment.')));
+  }
+  if (pairBusy) {
+    return res.status(429).send(page(notice('Another request is in progress. Wait a few seconds.')));
+  }
+
+  pairBusy = true;
+  try {
+    await updateSettings({ pendingActivation: false }, sess.id);
+    sess.pending = false;
+    const fresh = await freshSession(sess.id); // connects with the saved login
+    fresh.token = crypto.randomBytes(16).toString('hex');
+    res.send(
+      page(
+        restoreBody({
+          number: sess.id,
+          token: fresh.token,
+          online: false,
+          done: 'Bot started and online!',
+          busy: 'Starting your bot…',
+        })
+      )
+    );
+  } catch (err) {
+    console.error('Activate error:', err);
+    if (!res.headersSent) {
+      res.status(500).send(page(notice(`Could not start the bot: ${esc(err.message)}`)));
+    }
+  } finally {
+    pairBusy = false;
+  }
+});
+
+// The pair/QR page asks this every few seconds (needs the token it was given)
 app.get('/status', (req, res) => {
   res.set('Cache-Control', 'no-store');
   const number = String(req.query.number || '').replace(/\D/g, '');
@@ -615,9 +728,8 @@ app.get('/status', (req, res) => {
   if (!sess || !sess.token || req.query.token !== sess.token) {
     return res.json({ state: 'ended' });
   }
-  if (sess.isOnline) {
-    return res.json({ state: 'online', code: getSettings(sess.id).sessionCode || null });
-  }
+  if (sess.pending) return res.json({ state: 'pending' });
+  if (sess.isOnline) return res.json({ state: 'online' });
   res.json({ state: 'waiting', qr: sess.viaQr ? sess.qr || null : null });
 });
 
@@ -692,7 +804,8 @@ app.get('/admin/data', async (req, res) => {
       id: s.id,
       name: s.sock?.user?.name || null,
       online: !!s.isOnline,
-      linked: !!s.sock?.authState?.creds?.registered,
+      linked: !!s.sock?.authState?.creds?.registered || !!s.pending,
+      pending: !!s.pending,
       since: s.onlineSince || null,
       code: getSettings(s.id).sessionCode || null,
     }))
@@ -859,6 +972,14 @@ const saved = await listSavedSessions();
 console.log(`Found ${saved.length} saved session(s): ${saved.join(', ') || 'none'}`);
 
 for (const id of saved) {
+  // A number that is still waiting for its session ID stays disconnected
+  await loadSettings(config, id);
+  if (getSettings(id).pendingActivation) {
+    sessions.set(id, { id, sock: null, auth: null, isOnline: false, canPair: false, gen: 0, timer: null, pending: true });
+    console.log(`[${id}] waiting for its session ID to be pasted on the website.`);
+    continue;
+  }
+
   startSession(id).catch((err) => {
     console.error(`[${id}] start failed, retrying in 5s:`, err.message);
     scheduleReconnect(sessions.get(id) || { id, timer: null }, 5000);
