@@ -5,7 +5,7 @@ const baileys =
   baileysNs.default && typeof baileysNs.default === 'object' ? baileysNs.default : baileysNs;
 const { downloadMediaMessage, jidNormalizedUser } = baileys;
 
-const name = '!v';
+const name = 'v';
 const category = 'General';
 const description = 'Reveal view once messages';
 
