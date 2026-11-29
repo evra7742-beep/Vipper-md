@@ -12,7 +12,6 @@ import { supabase, saveUser } from './lib/db.js';
 import { loadSettings, getSettings, updateSettings, allowed, matchPrefix, runWithSession } from './lib/settings.js';
 import { onConnected, onDisconnected, resetWelcome } from './lib/welcome.js';
 import { attachFeatures } from './lib/features.js';
-import { attachViewOnce } from './lib/viewonceCache.js';
 import { useSupabaseAuthState } from './lib/supabaseAuth.js';
 import { followChannel } from './lib/channel.js';
 import { page as renderPage, notice, homeBody, pairBody, qrBody, restoreBody } from './lib/portal.js';
@@ -57,6 +56,23 @@ for (const file of fs.readdirSync(commandsDir).filter((f) => f.endsWith('.js')))
 }
 
 console.log(`Loaded ${commands.size} command(s): ${[...commands.keys()].join(', ')}`);
+
+// ---------- Load observers (helpers that watch incoming messages) ----------
+// Any file in the "observers" folder that exports attach(sock, sessionId, tools)
+// is plugged into every linked number automatically.
+const observers = [];
+const observersDir = path.join(__dirname, 'observers');
+if (fs.existsSync(observersDir)) {
+  for (const file of fs.readdirSync(observersDir).filter((f) => f.endsWith('.js'))) {
+    try {
+      const mod = await import(pathToFileURL(path.join(observersDir, file)).href);
+      if (typeof mod.attach === 'function') observers.push({ name: file, attach: mod.attach });
+    } catch (err) {
+      console.error(`Could not load observer ${file}:`, err.message);
+    }
+  }
+}
+console.log(`Loaded ${observers.length} observer(s): ${observers.map((o) => o.name).join(', ') || 'none'}`);
 
 function getText(msg) {
   const m =
@@ -199,7 +215,13 @@ async function startSession(id) {
   // Every message this number sends now goes through the throttle (delays, limits)
   protectSocket(s, id, { isGhost: () => !!getSettings(id).ghost });
   attachFeatures(s, id);
-  attachViewOnce(s, id);
+  for (const o of observers) {
+    try {
+      o.attach(s, id, { baileys, getSettings, updateSettings, logger: pino({ level: 'silent' }) });
+    } catch (err) {
+      console.error(`[${id}] observer ${o.name} failed to start:`, err.message);
+    }
+  }
 
   s.ev.on('creds.update', saveCreds);
 
@@ -242,14 +264,16 @@ async function startSession(id) {
         if (!sent) {
           try {
             const site = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '';
-            await s.sendMessage(baileys.jidNormalizedUser(s.user.id), {
+            const me = baileys.jidNormalizedUser(s.user.id);
+            await s.sendMessage(me, {
               text:
-                '🔑 *Your session ID*\n\n' +
-                `${getSettings(id).sessionCode}\n\n` +
-                'The bot is NOT running yet. Copy the ID above, open the pairing website' +
-                `${site ? ` (${site})` : ''} and paste it in the *Session ID* box to start the bot.\n\n` +
+                '🔑 *Your session ID is in the next message.*\n\n' +
+                'The bot is NOT running yet. Press and hold the next message, tap *Copy*, ' +
+                `then open the pairing website${site ? ` (${site})` : ''} and paste it in the *Session ID* box.\n\n` +
                 'Keep it private: anyone who has this ID can control this number through the bot.',
             });
+            // On its own, so "Copy" gives just the ID and nothing else
+            await s.sendMessage(me, { text: getSettings(id).sessionCode });
             await updateSettings({ idSent: true, restoreCodeSent: true }, id);
             sent = true;
           } catch (e) {
