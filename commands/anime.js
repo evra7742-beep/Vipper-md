@@ -31,7 +31,7 @@ function isSafeUrl(value) {
 }
 
 // Download an image with a size limit, checking every redirect
-async function fetchImage(url) {
+async function fetchImage(url, maxBytes = MAX_BYTES) {
   let current = url;
   for (let i = 0; i < 4; i++) {
     if (!isSafeUrl(current)) throw new Error('unsafe link');
@@ -45,12 +45,12 @@ async function fetchImage(url) {
     if (!res.ok || !res.body) throw new Error(`image download failed (${res.status})`);
     const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     if (!type.startsWith('image/')) throw new Error('not an image');
-    if (Number(res.headers.get('content-length') || 0) > MAX_BYTES) throw new Error('image too big');
+    if (Number(res.headers.get('content-length') || 0) > maxBytes) throw new Error('image too big');
     const chunks = [];
     let bytes = 0;
     for await (const chunk of res.body) {
       bytes += chunk.length;
-      if (bytes > MAX_BYTES) throw new Error('image too big');
+      if (bytes > maxBytes) throw new Error('image too big');
       chunks.push(chunk);
     }
     return { buffer: Buffer.concat(chunks), type };
@@ -150,11 +150,104 @@ const REACTIONS = [
   },
 }));
 
+// ---------- Wallpapers (search by name) ----------
+const WALL_API = 'https://obitotechapis.devs.surf/anime/wallpapers';
+const WALL_TOPICS = ['anime', 'naruto', 'goku', 'one piece', 'demon slayer', 'attack on titan', 'jujutsu kaisen'];
+const IMAGE_CAP = 10 * 1024 * 1024; // normal pictures
+const HD_CAP = 20 * 1024 * 1024; // "hd" sends the original file as a document
+
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const shuffle = (arr) => {
+  const x = [...arr];
+  for (let i = x.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [x[i], x[j]] = [x[j], x[i]];
+  }
+  return x;
+};
+
+// Sizes that WhatsApp handles comfortably: up to 4K
+function reasonableSize(w) {
+  const m = String(w.resolution || '').match(/^(\d+)x(\d+)$/);
+  return !!m && Number(m[1]) <= 3840 && Number(m[2]) <= 2160;
+}
+
+async function searchWallpapers(query) {
+  const res = await fetch(`${WALL_API}?q=${encodeURIComponent(query)}`, { signal: AbortSignal.timeout(12000) });
+  if (!res.ok) throw new Error(`api ${res.status}`);
+  const data = await res.json();
+  if (!data?.status || !Array.isArray(data.result)) throw new Error('unexpected api answer');
+  // Only wallpapers marked safe for work
+  return data.result.filter((w) => w && w.purity === 'sfw' && typeof w.image === 'string');
+}
+
+const caption = (w) => {
+  const title = String(w.title || 'Wallpaper').slice(0, 80);
+  const lines = [`🖼️ *${title}*`];
+  if (w.resolution) lines.push(`📐 ${String(w.resolution).slice(0, 20)}`);
+  if (typeof w.url === 'string' && w.url.startsWith('https://')) lines.push(`🔗 ${w.url}`);
+  return lines.join('\n');
+};
+
+const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+
+async function wallpaperCommand({ sock, msg, from, reply, args }) {
+  const words = [...args];
+  const hd = words.length > 0 && words[words.length - 1].toLowerCase() === 'hd';
+  if (hd) words.pop();
+  const query = words.join(' ').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 50) || pick(WALL_TOPICS);
+
+  try {
+    const found = await searchWallpapers(query);
+    if (!found.length) return reply(`No wallpapers found for *${query}*. Try another name.`);
+
+    // Pictures of a sensible size first, in random order. Try a few if one is too big.
+    const mixed = shuffle(found);
+    const ordered = hd ? mixed : [...mixed.filter(reasonableSize), ...mixed.filter((w) => !reasonableSize(w))];
+
+    for (const w of ordered.slice(0, 3)) {
+      try {
+        const { buffer, type } = await fetchImage(w.image, hd ? HD_CAP : IMAGE_CAP);
+        if (hd) {
+          return await sock.sendMessage(
+            from,
+            { document: buffer, mimetype: type, fileName: `wallpaper-${String(w.id || 'hd').replace(/\W/g, '')}.${EXT[type] || 'jpg'}`, caption: caption(w) },
+            { quoted: msg }
+          );
+        }
+        return await sock.sendMessage(from, { image: buffer, caption: caption(w) }, { quoted: msg });
+      } catch (err) {
+        console.error('[anime] wallpaper skipped:', err.message);
+      }
+    }
+
+    // Last resort: a small preview
+    const first = ordered.find((w) => typeof w.thumbnail === 'string');
+    if (first) {
+      const { buffer } = await fetchImage(first.thumbnail, IMAGE_CAP);
+      return await sock.sendMessage(from, { image: buffer, caption: `${caption(first)}\n_(preview only, the full picture was too big)_` }, { quoted: msg });
+    }
+    throw new Error('no wallpaper could be downloaded');
+  } catch (err) {
+    console.error('[anime] wallpaper failed:', err.message);
+    await reply('❌ Could not get a wallpaper right now. Try again in a moment.');
+  }
+}
+
 const RANDOM_ANIME = ['fox_girl', 'gecg', 'avatar'];
 
 export default [
   ...PICTURES,
   ...REACTIONS,
+  {
+    name: 'wallpaper',
+    aliases: ['animewall', 'wall'],
+    category: 'ANIME',
+    description: 'Wallpaper by name. Example: !wallpaper goku (add hd for the full file)',
+    async run(ctx) {
+      await wallpaperCommand(ctx);
+    },
+  },
   {
     name: 'animepic',
     aliases: [],
