@@ -3,35 +3,56 @@ export default {
   aliases: ["vsearch"],
 
   async run({ args, reply }) {
-    const query = args.join(" ");
+    const page = Number(args[0]) || 1;
+    const limit = 24;
 
-    if (!query) {
-      return reply("Usage: !videosearch query");
+    if (!Number.isInteger(page) || page < 1) {
+      return reply("❌ Invalid page number.");
     }
 
     try {
-      const apiUrl =https://obitotechapis.devs.surf/nsfw/home?page=1&limit=24
-        `YOUR_API_URL?q=${encodeURIComponent(query)}`;
+      const apiUrl =
+        `https://obitotechapis.devs.surf/nsfw/home?page=${page}&limit=${limit}`;
 
-      const response = await fetch(apiUrl);
+      const response = await fetch(apiUrl, {
+        headers: {
+          Accept: "application/json"
+        }
+      });
+
+      if (!response.ok) {
+        return reply(`❌ API Error: ${response.status}`);
+      }
+
       const data = await response.json();
 
-      if (!data.status || !data.result?.length) {
-        return reply("No results found.");
+      if (!data.status || !data.result?.items?.length) {
+        return reply("📭 No results found.");
       }
 
-      let output = "🎬 *VIDEO SEARCH RESULTS*\n\n";
+      const items = data.result.items;
 
-      for (const video of data.result.slice(0, 5)) {
-        output += `📌 *${video.title}*\n`;
-        output += `⏱️ ${video.duration || "Unknown"}\n`;
-        output += `🔗 ${video.url}\n\n`;
+      let output = `🎬 *VIDEO FEED*\n`;
+      output += `📄 Page: ${page}\n\n`;
+
+      for (const video of items.slice(0, 10)) {
+        output += `📌 *${video.title || "Untitled"}*\n`;
+        output += `⏱️ Duration: ${video.duration || "Unknown"}\n`;
+        output += `🎥 Quality: ${video.quality || "Unknown"}\n`;
+        output += `🔗 ${video.url || "No link"}\n\n`;
       }
 
-      await reply(output);
+      if (data.result.has_next_page) {
+        output += `➡️ Next page: !videosearch ${page + 1}`;
+      } else {
+        output += "🏁 End of feed";
+      }
+
+      return reply(output);
+
     } catch (error) {
-      console.error(error);
-      await reply("❌ API request failed.");
+      console.error("Video API error:", error);
+      return reply("❌ Failed to fetch videos.");
     }
   }
 };
