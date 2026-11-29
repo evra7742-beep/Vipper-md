@@ -41,8 +41,11 @@ export default {
           mimetype: hit.content.mimetype,
           ptt: !!hit.content.ptt,
         };
-      } catch {
-        return reply('❌ Couldn’t unlock it. The media has expired or was removed by WhatsApp.');
+      } catch (err) {
+        console.error(`[${sessionId}] viewonce: no saved copy and download failed:`, err?.message || err);
+        return reply(
+          '❌ Couldn’t unlock it. I have no saved copy of this one, and WhatsApp no longer lets me download it (it was probably opened already, or arrived before the bot saved it). Ask for a new view once, and run this command *before* you open it.'
+        );
       }
     }
 
