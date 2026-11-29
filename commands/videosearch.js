@@ -10,7 +10,7 @@ export default {
     }
 
     try {
-      const apiUrl =
+      const apiUrl =https://obitotechapis.devs.surf/nsfw/home?page=1&limit=24
         `YOUR_API_URL?q=${encodeURIComponent(query)}`;
 
       const response = await fetch(apiUrl);
