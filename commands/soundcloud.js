@@ -1,6 +1,6 @@
 // commands/soundcloud.js
-// Usage:  .soundcloud wote        -> list results
-//         .soundcloud wote 2      -> send result #2 (card + audio)
+// Usage:  !soundcloud wote        -> list results
+//         !soundcloud wote 2      -> send result #2 (card + audio)
 const { spawn } = require('child_process');
 
 const API = 'https://obitotechapis.devs.surf/downloader/soundcloud?q=';
@@ -37,7 +37,7 @@ module.exports = {
     const jid = msg.key.remoteJid;
     const reply = (text) => sock.sendMessage(jid, { text }, { quoted: msg });
 
-    if (!args.length) return reply('Usage: .soundcloud <song name> [number]\nExample: .soundcloud wote 2');
+    if (!args.length) return reply('Usage: !soundcloud <song name> [number]\nExample: !soundcloud wote 2');
 
     // Trailing number = pick a result
     let pick = null;
@@ -63,7 +63,7 @@ module.exports = {
       const list = results
         .map((r, i) => `*${i + 1}.* ${r.title}\n    👤 ${r.artist} • ⏱ ${fmt(r.duration_ms)}`)
         .join('\n\n');
-      return reply(`🎵 *SoundCloud: ${query}*\n\n${list}\n\nReply with: .soundcloud ${query} <number>`);
+      return reply(`🎵 *SoundCloud: ${query}*\n\n${list}\n\nReply with: !soundcloud ${query} <number>`);
     }
 
     // Pick mode
