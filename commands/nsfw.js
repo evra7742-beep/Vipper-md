@@ -1,5 +1,5 @@
 // commands/nsfw.js
-// Usage: .nsfw <search term>
+// Usage: !nsfw <search term>
 // Adults only (18+). Disabled in groups unless ALLOW_NSFW_GROUPS=true.
 const API = 'https://obitotechapis.devs.surf/nsfw/search?q=';
 const MAX_PER_SOURCE = 5;
@@ -22,7 +22,7 @@ module.exports = {
     }
 
     const query = args.join(' ').trim();
-    if (!query) return reply('Usage: .nsfw <search term>\n⚠️ 18+ only.');
+    if (!query) return reply('Usage: !nsfw <search term>\n⚠️ 18+ only.');
     if (BLOCKED.test(query)) return reply('❌ That search isn’t allowed.');
 
     let payload;
