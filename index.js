@@ -519,27 +519,53 @@ const app = express();
 app.set('trust proxy', 1); // Heroku/Render sit behind a proxy; this makes req.ip the real visitor
 
 // Background music on the pairing pages: set MUSIC_URL to a direct link to an audio
-// file, or put a file named music.mp3 (.m4a, .ogg or .wav) in the "public" folder.
-// With neither, a calm tune made in the browser plays instead.
-const musicFile = ['mp3', 'm4a', 'ogg', 'wav']
-  .map((ext) => path.join(__dirname, 'public', `music.${ext}`))
-  .find((f) => fs.existsSync(f));
+// file, or put an audio file in the "public" folder (any name works; a file called
+// "music" is preferred). With neither, a calm tune made in the browser plays instead.
+const AUDIO_EXT = ['.mp3', '.m4a', '.ogg', '.wav', '.aac', '.opus', '.webm'];
+
+function listPublicFiles() {
+  const dir = path.join(__dirname, 'public');
+  if (!fs.existsSync(dir)) return null;
+  const files = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isFile()) files.push(path.join(dir, entry.name));
+    else if (entry.isDirectory()) {
+      // also looks one folder deep, e.g. public/music/song.m4a
+      for (const f of fs.readdirSync(path.join(dir, entry.name), { withFileTypes: true })) {
+        if (f.isFile()) files.push(path.join(dir, entry.name, f.name));
+      }
+    }
+  }
+  return files;
+}
+
+function findMusicFile() {
+  const audio = (listPublicFiles() || []).filter((f) => AUDIO_EXT.includes(path.extname(f).toLowerCase()));
+  const called = (f) => path.basename(f, path.extname(f)).toLowerCase() === 'music';
+  return audio.find(called) || audio[0] || null;
+}
+
+const musicFile = findMusicFile();
 if (musicFile) {
   console.log(`Music: using ${path.relative(__dirname, musicFile)}${process.env.MUSIC_URL ? ` (but MUSIC_URL is set, so the pairing page uses that link instead: ${process.env.MUSIC_URL})` : ''}`);
-  const route = `/music${path.extname(musicFile)}`;
+  const route = `/music${path.extname(musicFile).toLowerCase()}`;
   app.get(route, (req, res) => {
     res.set('Cache-Control', 'public, max-age=86400');
-    res.sendFile(musicFile);
+    // "root" keeps this working whatever the server's folder path looks like
+    res.sendFile(path.basename(musicFile), { root: path.dirname(musicFile) }, (err) => {
+      if (!err || err.code === 'ECONNABORTED' || err.code === 'ECANCELED') return;
+      console.error(`Music file could not be sent: ${err.status || ''} ${err.code || err.message}`);
+      if (!res.headersSent) res.status(err.status || 500).end();
+    });
   });
   configurePortal({ musicSrc: process.env.MUSIC_URL || route });
 } else {
-  const publicDir = path.join(__dirname, 'public');
-  const inside = fs.existsSync(publicDir) ? fs.readdirSync(publicDir) : null;
+  const inside = listPublicFiles();
   console.log(
     process.env.MUSIC_URL
-      ? `Music: no file in public/, using MUSIC_URL: ${process.env.MUSIC_URL}`
-      : `Music: no file found. Expected public/music.mp3, .m4a, .ogg or .wav. ` +
-        (inside ? `The "public" folder contains: ${inside.join(', ') || '(empty)'}` : 'There is no "public" folder next to index.js.') +
+      ? `Music: no audio file in public/, using MUSIC_URL: ${process.env.MUSIC_URL}`
+      : 'Music: no audio file found in public/ (looks for .mp3, .m4a, .ogg, .wav, .aac, .opus, .webm). ' +
+        (inside ? `Files in "public": ${inside.map((f) => path.relative(path.join(__dirname, 'public'), f)).join(', ') || '(empty)'}.` : 'There is no "public" folder next to index.js.') +
         ' Using the built-in tune.'
   );
   configurePortal({ musicSrc: process.env.MUSIC_URL || '' });
