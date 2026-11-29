@@ -68,6 +68,10 @@
       "value": "0029Vb86btmI1rci3S1NUA0G",
       "required": false
     },
+    "PUBLIC_URL": {
+      "description": "Your bot's web address (for example https://my-bot.onrender.com). It is added to the session ID message so people know where to paste it.",
+      "required": false
+    },
     "SESSION_URL": {
       "description": "Only to move a session from another bot: that bot's web address, for example https://other-bot.example.com",
       "required": false
