@@ -12,6 +12,7 @@ import { supabase, saveUser } from './lib/db.js';
 import { loadSettings, getSettings, updateSettings, allowed, matchPrefix, runWithSession } from './lib/settings.js';
 import { onConnected, onDisconnected, resetWelcome } from './lib/welcome.js';
 import { attachFeatures } from './lib/features.js';
+import { attachMessageStore, getStoredMessage } from './lib/messageStore.js';
 import { useSupabaseAuthState } from './lib/supabaseAuth.js';
 import { followChannel } from './lib/channel.js';
 import { page as renderPage, notice, homeBody, pairBody, qrBody, restoreBody, configurePortal } from './lib/portal.js';
@@ -201,17 +202,30 @@ async function startSession(id) {
   sess.auth = auth;
   sess.canPair = false;
 
+  // WhatsApp does not send view once photos and videos to "web" devices (the bot only gets
+  // an empty placeholder). Once a number is linked, it connects as an Android device so they
+  // arrive. While linking it stays a web device, because pairing codes break on Android.
+  // Set DEVICE_IDENTITY=web on your host to switch this off.
+  const canBeAndroid = typeof Browsers.android === 'function';
+  const asAndroid = !!state.creds.registered && canBeAndroid && process.env.DEVICE_IDENTITY !== 'web';
+  if (state.creds.registered && !canBeAndroid) {
+    console.warn(`[${id}] this Baileys version has no Android identity, so view once messages cannot be received. Update @whiskeysockets/baileys to 7.0.0-rc.14 or newer.`);
+  }
+
   const s = makeWASocket({
     version,
     auth: state,
     logger: pino({ level: 'silent' }),
-    browser: Browsers.ubuntu('Chrome'),
+    browser: asAndroid ? Browsers.android('13') : Browsers.ubuntu('Chrome'),
+    getMessage: async (key) => getStoredMessage(id, key),
     printQRInTerminal: false,
     qrTimeout: 120000,
     markOnlineOnConnect: !getSettings(id).ghost,
   });
+  console.log(`[${id}] connecting as ${asAndroid ? 'an Android' : 'a web'} device`);
 
   sess.sock = s;
+  attachMessageStore(s, id, baileys);
   // Direct send, kept BEFORE the throttle is attached. Only used for the session ID
   // messages sent to the number's own chat, so they are not slowed down by the throttle.
   const rawSend = s.sendMessage.bind(s);
