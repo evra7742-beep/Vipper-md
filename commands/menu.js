@@ -192,11 +192,21 @@ export default {
 
     const full = [head.join('\n'), ...blocks, footer.join('\n')].join('\n\n');
 
+    // Find the channel for the "View channel" button.
+    // Tries 3 times, then falls back to CHANNEL_JID / CHANNEL_NAME from your settings.
+    let channel = null;
+    for (let i = 0; i < 3 && !channel; i++) {
+      channel = await resolveChannel(sock).catch(() => null);
+      if (!channel) await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!channel && process.env.CHANNEL_JID) {
+      channel = { jid: process.env.CHANNEL_JID, name: process.env.CHANNEL_NAME || 'Channel' };
+    }
+
     // The "View channel" button comes from a forwarded-from-channel tag
-    const channel = await resolveChannel(sock).catch(() => null);
     const contextInfo = channel
       ? {
-           forwardingScore: 999,
+          forwardingScore: 999,
           isForwarded: true,
           forwardedNewsletterMessageInfo: {
             newsletterJid: channel.jid,
