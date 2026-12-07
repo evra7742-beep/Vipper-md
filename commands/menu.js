@@ -132,9 +132,6 @@ function daysToChristmas() {
   return days >= 0 && days <= 60 ? days : null;
 }
 
-const SPLIT_AT = 3000; // longer menus are sent as the picture plus text messages
-const CHUNK = 3500;
-
 export default {
   name: 'menu',
   aliases: ['help', 'commands'],
@@ -161,7 +158,7 @@ export default {
     const known = ORDER.filter((c) => groups.has(c));
     const extra = [...groups.keys()].filter((c) => !ORDER.includes(c)).sort();
 
-    // Top part (this is the picture's caption)
+    // Top part
     const head = [
       `❄️⋆｡‧˚ʚ 🎄 ${botName} 🎄 ɞ˚‧｡⋆❄️`,
       '',
@@ -193,8 +190,7 @@ export default {
     const footer = [`⚡ Powered by ${botName}`];
     if (xmas !== null) footer.push('', `🎄 Merry Christmas from ${botName}! ❄️✨`);
 
-    const headText = head.join('\n');
-    const full = [headText, ...blocks, footer.join('\n')].join('\n\n');
+    const full = [head.join('\n'), ...blocks, footer.join('\n')].join('\n\n');
 
     // The "View channel" button comes from a forwarded-from-channel tag
     const channel = await resolveChannel(sock).catch(() => null);
@@ -210,28 +206,11 @@ export default {
         }
       : undefined;
 
-    const send = (caption) =>
-      image
-        ? { image, caption, contextInfo }
-        : { text: caption, contextInfo };
-
-    // Short menu: one message
-    if (full.length <= SPLIT_AT) {
-      await sock.sendMessage(from, send(full), { quoted: msg });
-      return;
-    }
-
-    // Long menu: picture with the top part, then the sections as text
-    await sock.sendMessage(from, send(headText), { quoted: msg });
-
-    let chunk = '';
-    for (const part of [...blocks, footer.join('\n')]) {
-      if (chunk && chunk.length + part.length + 2 > CHUNK) {
-        await sock.sendMessage(from, { text: chunk });
-        chunk = '';
-      }
-      chunk += (chunk ? '\n\n' : '') + part;
-    }
-    if (chunk) await sock.sendMessage(from, { text: chunk });
+    // One message: the picture with the whole menu as its caption
+    await sock.sendMessage(
+      from,
+      image ? { image, caption: full, contextInfo } : { text: full, contextInfo },
+      { quoted: msg }
+    );
   },
 };
