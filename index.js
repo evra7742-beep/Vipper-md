@@ -9,10 +9,10 @@ import * as baileysNs from '@whiskeysockets/baileys';
 
 import config from './config.js';
 import { supabase, saveUser } from './lib/db.js';
-import { loadSettings, getSettings, updateSettings, allowed, matchPrefix, runWithSession } from './lib/settings.js';
+import { loadSettings, getSettings, updateSettings, resetSettings, allowed, matchPrefix, runWithSession } from './lib/settings.js';
 import { onConnected, onDisconnected, resetWelcome } from './lib/welcome.js';
 import { attachFeatures } from './lib/features.js';
-import { attachMessageStore, getStoredMessage } from './lib/messageStore.js';
+import { attachMessageStore, getStoredMessage, clearMessageStore } from './lib/messageStore.js';
 import { useSupabaseAuthState } from './lib/supabaseAuth.js';
 import { followChannel } from './lib/channel.js';
 import { page as renderPage, notice, homeBody, pairBody, qrBody, restoreBody, configurePortal } from './lib/portal.js';
@@ -182,6 +182,21 @@ async function wipeAuth(sess) {
   } catch (err) {
     console.error(`[${sess.id}] could not clear session:`, err.message);
   }
+}
+
+// Erases everything stored for a number: login, settings and saved messages.
+// Used when the number is unlinked, so the next pairing starts completely fresh.
+async function eraseSession(sess) {
+  if (sess.timer) {
+    clearTimeout(sess.timer);
+    sess.timer = null;
+  }
+  sess.gen++; // anything the old socket still reports is ignored
+  onDisconnected(sess.id);
+  await wipeAuth(sess);
+  await resetSettings(sess.id);
+  clearMessageStore(sess.id);
+  sessions.delete(sess.id);
 }
 
 async function startSession(id) {
@@ -373,13 +388,11 @@ async function startSession(id) {
       const loggedOut = code === DisconnectReason.loggedOut;
       console.log(`[${id}] connection closed (code ${code}).`, loggedOut ? 'Logged out.' : '');
 
-      // Number was unlinked from the phone: wipe it and forget it.
+      // Number was unlinked from the phone: erase everything about it, so the
+      // next pairing starts completely fresh.
       if (loggedOut) {
-        await wipeAuth(sess);
-        await Promise.resolve(resetWelcome(id)).catch(() => {});
-        await updateSettings({ sessionCode: null, idSent: false, pendingActivation: false, restoreCodeSent: false }, id); // the ID stops working
-        sessions.delete(id);
-        console.log(`[${id}] session removed.`);
+        await eraseSession(sess);
+        console.log(`[${id}] unlinked. Session and settings erased.`);
         return;
       }
 
@@ -957,10 +970,8 @@ async function removeSession(sess) {
     sess.sock?.end(undefined);
   } catch {}
 
-  await wipeAuth(sess);
-  await Promise.resolve(resetWelcome(sess.id)).catch(() => {});
-  await updateSettings({ sessionCode: null, idSent: false, pendingActivation: false, restoreCodeSent: false }, sess.id); // the ID stops working
-  sessions.delete(sess.id);
+  // Erases the login, the settings and the saved messages (the session ID stops working)
+  await eraseSession(sess);
 }
 
 app.post('/admin/disconnect', express.json({ limit: '1kb' }), async (req, res) => {
