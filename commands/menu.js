@@ -196,7 +196,7 @@ export default {
     const channel = await resolveChannel(sock).catch(() => null);
     const contextInfo = channel
       ? {
-          forwardingScore: 1,
+           forwardingScore: 999,
           isForwarded: true,
           forwardedNewsletterMessageInfo: {
             newsletterJid: channel.jid,
